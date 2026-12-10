@@ -1,0 +1,22 @@
+<?php
+namespace Tests\Feature;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+class LbmFinalTest extends TestCase {
+ use RefreshDatabase {refreshDatabase as private originalRefreshDatabase;}
+ public function refreshDatabase():void{if(config('database.default')!=='sqlite'||config('database.connections.sqlite.database')!==':memory:')throw new \RuntimeException('Isolated SQLite required.');$this->originalRefreshDatabase();}
+ private function actor(string $role='super_admin'):User{$u=User::factory()->create(['password'=>Hash::make('Original!Password123')]);$u->role=$role;$u->status='active';$u->lbm_permissions=[];$u->save();return $u;}
+ private function auth(string $role='super_admin'):User{$u=$this->actor($role);$this->withToken($u->createToken('test',['admin:access'],now()->addHour())->plainTextToken);return $u;}
+ private function url(string $s):string{return '/api/v1/admin/'.$s;}
+ public function test_guest_denied():void{$this->getJson($this->url('reports/summary'))->assertUnauthorized();}
+ public function test_staff_denied():void{$this->auth('staff');$this->getJson($this->url('reports/summary'))->assertForbidden();$this->getJson($this->url('settings'))->assertForbidden();}
+ public function test_counts_and_drilldown():void{$this->auth();$this->actor('customer');$u=$this->actor('customer');$u->status='suspended';$u->save();$this->getJson($this->url('reports/summary'))->assertOk()->assertJsonPath('counts.customers',2)->assertJsonPath('counts.active_customers',1)->assertJsonPath('counts.suspended_customers',1);$this->getJson($this->url('reports/records/suspended_customers'))->assertOk()->assertJsonPath('total',1)->assertJsonMissingPath('data.0.password');$this->getJson($this->url('reports/records/unknown'))->assertNotFound();}
+ public function test_finance_usd_only():void{$this->auth();$u=$this->actor('customer');$b=['customer_id'=>$u->id,'description'=>'Test','subtotal_minor'=>10000,'discount_minor'=>0,'total_minor'=>10000,'due_on'=>now()->toDateString(),'status'=>'issued','created_at'=>now(),'updated_at'=>now()];$id=DB::table('lbm_invoices')->insertGetId($b+['reference'=>'INV-1','currency'=>'USD']);DB::table('lbm_invoices')->insert($b+['reference'=>'INV-2','currency'=>'USD']);DB::table('lbm_payments')->insert(['invoice_id'=>$id,'amount_minor'=>2500,'method'=>'cash','reference'=>'PAY-1','status'=>'posted','created_at'=>now(),'updated_at'=>now()]);$this->getJson($this->url('reports/summary'))->assertOk()->assertJsonCount(1,'finance')->assertJsonPath('finance.0.currency','USD')->assertJsonPath('finance.0.issued_minor',20000)->assertJsonPath('finance.0.posted_minor',2500)->assertJsonPath('finance.0.outstanding_minor',17500);}
+ public function test_settings_persist():void{$this->auth();$this->putJson($this->url('settings'),['platform_name'=>'LBM Test','support_email'=>'support@example.test','timezone'=>'Asia/Karachi','maintenance_message'=>'Notice'])->assertOk()->assertJsonPath('values.platform_name','LBM Test');$this->getJson($this->url('settings'))->assertOk()->assertJsonPath('values.maintenance_message','Notice');$this->putJson($this->url('settings'),['platform_name'=>'LBM','timezone'=>'invalid'])->assertUnprocessable();}
+ public function test_audit_export():void{$u=$this->auth();DB::table('lbm_audit_events')->insert(['user_id'=>$u->id,'action'=>'test.action','created_at'=>now(),'updated_at'=>now()]);$this->getJson($this->url('reports/records/audit?export=1&action=test.action'))->assertOk()->assertJsonPath('data.0.action','test.action');$this->assertDatabaseHas('lbm_audit_events',['action'=>'reports.export.audit']);}
+ public function test_revoke_other_sessions():void{$u=$this->auth();$u->createToken('other',['admin:access'],now()->addHour());$this->postJson($this->url('security/revoke-other-sessions'))->assertOk()->assertJsonPath('revoked',1);$this->assertSame(1,$u->tokens()->count());}
+ public function test_password_rotation():void{$u=$this->auth();$this->postJson($this->url('security/password'),['current_password'=>'wrong','password'=>'Replacement!123','password_confirmation'=>'Replacement!123'])->assertUnprocessable();$this->postJson($this->url('security/password'),['current_password'=>'Original!Password123','password'=>'Replacement!123','password_confirmation'=>'Replacement!123'])->assertNoContent();$this->assertTrue(Hash::check('Replacement!123',$u->fresh()->password));$this->assertSame(0,$u->tokens()->count());}
+}

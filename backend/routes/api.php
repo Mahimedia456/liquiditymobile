@@ -1,0 +1,61 @@
+<?php
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\LbmFinalController;
+use App\Http\Controllers\LbmFoundationController;
+use App\Http\Controllers\LbmOperationsController;
+use App\Http\Controllers\LbmCommerceController;
+use App\Http\Middleware\LbmAdminAccess;
+use App\Http\Controllers\LbmServiceController;
+Route::prefix('v1')->group(function(){
+    Route::get('youtube',[\App\Http\Controllers\LbmYoutubeController::class,'index'])->middleware('throttle:60,1');
+    Route::get('health', fn()=>['service'=>'liquiditybymurshid','status'=>'ok','checkpoint'=>'LBM_004_01']);
+    Route::get('mobile/catalog',[\App\Http\Controllers\LbmMobileController::class,'catalog'])->middleware('throttle:60,1');
+    Route::get('plans',[\App\Http\Controllers\LbmMobileController::class,'plans'])->middleware('throttle:60,1');
+    foreach(['register'=>'register','login'=>'login','forgot'=>'forgot','reset'=>'reset'] as $path=>$action) Route::post($path,[\App\Http\Controllers\LbmMobileController::class,$action])->middleware('throttle:5,1');
+    Route::middleware(['auth:sanctum',\App\Http\Middleware\LbmMobileAccess::class,'throttle:120,1'])->group(function(){
+      $c=\App\Http\Controllers\LbmMobileController::class;
+      Route::get('me',[$c,'me']);Route::post('logout',[$c,'logout']);
+      Route::post('verification/send',[$c,'sendVerification'])->middleware('throttle:3,1');
+      Route::post('verification/check',[$c,'verify'])->middleware('throttle:5,1');
+      Route::get('subscriptions',[$c,'subscriptions']);Route::get('inbox',[$c,'inbox']);Route::post('inbox/{id}/read',[$c,'read'])->whereNumber('id');
+      Route::get('mobile/course/{id}',[$c,'course'])->whereNumber('id');
+      Route::get('mobile/support',[$c,'support']);Route::post('mobile/support',[$c,'createSupport'])->middleware('throttle:5,1');
+      Route::get('mobile/support/{id}/replies',[$c,'replies'])->whereNumber('id');Route::post('mobile/support/{id}/replies',[$c,'reply'])->whereNumber('id');
+      Route::get('mobile/bot-requests',[$c,'botRequests']);Route::post('mobile/bot-requests',[$c,'bot'])->middleware('throttle:5,1');
+      Route::post('mobile/ib',[$c,'ib'])->middleware('throttle:5,1');Route::post('mobile/ibk',[$c,'ib'])->middleware('throttle:5,1');Route::get('mobile/applications',[$c,'applications']);Route::get('mobile/billing',[$c,'billing']);
+    });
+    Route::prefix('admin')->middleware(\App\Http\Middleware\LbmLocalAdminOnly::class)->group(function(){
+        Route::post('login',[LbmFoundationController::class,'login'])->middleware('throttle:5,1');
+        Route::middleware(['auth:sanctum',LbmAdminAccess::class,'throttle:120,1'])->group(function(){
+            Route::get('email-center',[\App\Http\Controllers\LbmEmailController::class,'index']);
+            Route::post('email-center/preview',[\App\Http\Controllers\LbmEmailController::class,'preview']);
+            Route::post('email-center/queue',[\App\Http\Controllers\LbmEmailController::class,'queue'])->middleware('throttle:5,1');
+            Route::get('me',[LbmFoundationController::class,'me']);
+            Route::post('logout',[LbmFoundationController::class,'logout']);
+            Route::get('dashboard',[LbmFoundationController::class,'dashboard']);
+            Route::get('reports/summary',[LbmFinalController::class,'summary']);
+            Route::get('reports/records/{kind}',[LbmFinalController::class,'records']);
+            Route::get('settings',[LbmFinalController::class,'settings']);
+            Route::put('settings',[LbmFinalController::class,'saveSettings']);
+            Route::post('security/password',[LbmFinalController::class,'rotatePassword'])->middleware('throttle:5,1');
+            Route::post('security/revoke-other-sessions',[LbmFinalController::class,'revokeOtherSessions']);
+            Route::get('services/support_tickets/{id}/replies',[LbmServiceController::class,'replies'])->whereNumber('id');
+            Route::post('services/support_tickets/{id}/replies',[LbmServiceController::class,'reply'])->whereNumber('id');
+            Route::get('services/{kind}/options',[LbmServiceController::class,'options']);
+            Route::get('services/{kind}',[LbmServiceController::class,'index']);
+            Route::post('services/{kind}',[LbmServiceController::class,'save']);
+            Route::put('services/{kind}/{id}',[LbmServiceController::class,'save'])->whereNumber('id');
+            Route::post('services/{kind}/{id}/status',[LbmServiceController::class,'status'])->whereNumber('id');
+            Route::get('commerce/{kind}/options',[LbmCommerceController::class,'options']);
+            Route::get('commerce/{kind}',[LbmCommerceController::class,'index']);
+            Route::post('commerce/{kind}',[LbmCommerceController::class,'save']);
+            Route::put('commerce/{kind}/{id}',[LbmCommerceController::class,'save'])->whereNumber('id');
+            Route::post('commerce/{kind}/{id}/status',[LbmCommerceController::class,'status'])->whereNumber('id');
+            Route::get('operations/options',[LbmOperationsController::class,'options']);
+            Route::get('operations/{kind}',[LbmOperationsController::class,'index']);
+            Route::post('operations/{kind}',[LbmOperationsController::class,'save']);
+            Route::put('operations/{kind}/{id}',[LbmOperationsController::class,'save'])->whereNumber('id');
+            Route::post('operations/{kind}/{id}/status',[LbmOperationsController::class,'status'])->whereNumber('id');
+        });
+    });
+});

@@ -1,0 +1,32 @@
+<?php
+namespace App\Http\Controllers;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
+class LbmFinalController extends Controller {
+ private function guard(Request $r):void {abort_unless($r->user()->role==='super_admin',403,'Super administrator access required.');}
+ private function audit(Request $r,string $action):void {DB::table('lbm_audit_events')->insert(['user_id'=>$r->user()->id,'action'=>$action,'created_at'=>now(),'updated_at'=>now()]);}
+ private function query(string $kind) {
+  $today=now()->toDateString();
+  return match($kind){
+   'customers','active_customers','suspended_customers'=>DB::table('users')->where('role','customer')->when($kind==='active_customers',fn($q)=>$q->where('status','active'))->when($kind==='suspended_customers',fn($q)=>$q->where('status','suspended'))->select('id','name','email','status','created_at'),
+   'administrators'=>DB::table('users')->where('role','super_admin')->select('id','name','email','status','created_at'),
+   'active_subscriptions'=>DB::table('lbm_subscriptions')->where('status','active')->where('starts_on','<=',$today)->where('ends_on','>=',$today)->select('id','customer_id','plan_id','price','currency','starts_on','ends_on','status'),
+   'pending_ib'=>DB::table('lbm_ib_applications')->whereIn('status',['pending','needs_info'])->select('id','reference','customer_id','broker','status','created_at'),
+   'active_enrollments'=>DB::table('lbm_enrollments')->where('status','active')->select('id','customer_id','course_id','status','created_at'),
+   'open_tickets'=>DB::table('lbm_support_tickets')->where('status','open')->select('id','reference','customer_id','title','priority','status','created_at'),
+   'issued_invoices'=>DB::table('lbm_invoices')->where('status','issued')->select('id','reference','customer_id','currency','total_minor','due_on','status'),
+   'posted_payments'=>DB::table('lbm_payments')->join('lbm_invoices','lbm_invoices.id','=','lbm_payments.invoice_id')->where('lbm_payments.status','posted')->select('lbm_payments.id','lbm_payments.reference','lbm_payments.invoice_id','lbm_invoices.currency','lbm_payments.amount_minor','lbm_payments.method','lbm_payments.status'),
+   'audit'=>DB::table('lbm_audit_events')->leftJoin('users','users.id','=','lbm_audit_events.user_id')->select('lbm_audit_events.id','lbm_audit_events.user_id','users.name','lbm_audit_events.action','lbm_audit_events.created_at'),
+   default=>abort(404,'Unknown report.')};
+ }
+ private function kinds():array{return ['customers','active_customers','suspended_customers','administrators','active_subscriptions','pending_ib','active_enrollments','open_tickets','issued_invoices','posted_payments','audit'];}
+ public function summary(Request $r){$this->guard($r);$counts=[];foreach($this->kinds() as $kind)$counts[$kind]=$this->query($kind)->count();$finance=[];foreach(['USD'] as $c){$issued=(int)DB::table('lbm_invoices')->where('status','issued')->where('currency',$c)->sum('total_minor');$posted=(int)DB::table('lbm_payments')->join('lbm_invoices','lbm_invoices.id','=','lbm_payments.invoice_id')->where('lbm_payments.status','posted')->where('lbm_invoices.status','issued')->where('lbm_invoices.currency',$c)->sum('lbm_payments.amount_minor');$finance[]=['currency'=>$c,'issued_minor'=>$issued,'posted_minor'=>$posted,'outstanding_minor'=>$issued-$posted];}return ['counts'=>$counts,'finance'=>$finance,'as_of'=>now()->toISOString()];}
+ public function records(Request $r,string $kind){$this->guard($r);$v=$r->validate(['page'=>'nullable|integer|min:1','export'=>'nullable|boolean','action'=>'nullable|string|max:64','from'=>'nullable|date_format:Y-m-d','to'=>'nullable|date_format:Y-m-d|after_or_equal:from']);$q=$this->query($kind);if($kind==='audit'){if(!empty($v['action']))$q->where('lbm_audit_events.action','like','%'.$v['action'].'%');if(!empty($v['from']))$q->whereDate('lbm_audit_events.created_at','>=',$v['from']);if(!empty($v['to']))$q->whereDate('lbm_audit_events.created_at','<=',$v['to']);}$q->orderByDesc(match($kind){'audit'=>'lbm_audit_events.id','posted_payments'=>'lbm_payments.id',default=>'id'});if($r->boolean('export')){$rows=$q->limit(1001)->get();abort_if($rows->count()>1000,422,'Export exceeds 1000 rows. Narrow audit filters or use paginated viewing.');$this->audit($r,'reports.export.'.$kind);return ['data'=>$rows];}return $q->paginate(25);}
+ private function defaults():array{return ['platform_name'=>'Liquidity by Murshid','support_email'=>'','timezone'=>'Asia/Karachi','maintenance_message'=>''];}
+ public function settings(Request $r){$this->guard($r);return ['values'=>array_replace($this->defaults(),DB::table('lbm_system_settings')->whereIn('key',array_keys($this->defaults()))->pluck('value','key')->all()),'environment'=>app()->environment(),'database_driver'=>DB::connection()->getDriverName(),'active_sessions'=>$r->user()->tokens()->where('expires_at','>',now())->count()];}
+ public function saveSettings(Request $r){$this->guard($r);$v=$r->validate(['platform_name'=>'required|string|max:120','support_email'=>'nullable|email|max:254','timezone'=>'required|timezone:all','maintenance_message'=>'nullable|string|max:500']);DB::transaction(function()use($r,$v){foreach($v as $key=>$value){DB::table('lbm_system_settings')->upsert([['key'=>$key,'value'=>$value??'','created_at'=>now(),'updated_at'=>now()]],['key'],['value','updated_at']);}$this->audit($r,'settings.updated');});return $this->settings($r);}
+ public function rotatePassword(Request $r){$this->guard($r);$v=$r->validate(['current_password'=>'required|string|max:128','password'=>'required|string|min:12|max:72|confirmed|different:current_password']);if(strlen($v['password'])>72)throw ValidationException::withMessages(['password'=>['Password exceeds 72 bytes.']]);DB::transaction(function()use($r,$v){$u=\App\Models\User::whereKey($r->user()->id)->lockForUpdate()->firstOrFail();if(!Hash::check($v['current_password'],$u->password))throw ValidationException::withMessages(['current_password'=>['Current password is incorrect.']]);$u->password=Hash::make($v['password']);$u->save();$u->tokens()->delete();$this->audit($r,'security.password_rotated');});return response()->noContent();}
+ public function revokeOtherSessions(Request $r){$this->guard($r);$n=DB::transaction(function()use($r){$n=$r->user()->tokens()->where('id','!=',$r->user()->currentAccessToken()->id)->delete();$this->audit($r,'security.sessions_revoked');return $n;});return ['revoked'=>$n];}
+}
