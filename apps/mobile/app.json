@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Liquidity by Murshid",
+    "slug": "liquiditybymurshid",
+    "scheme": "liquiditybymurshid",
+    "version": "1.0.4",
+    "orientation": "portrait",
+    "icon": "./assets/branding/app-icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.liquiditybymurshid.app",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.liquiditybymurshid.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/branding/adaptive-icon.png",
+        "backgroundColor": "#151319"
+      },
+      "versionCode": 10004
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/branding/splash-logo.png",
+          "imageWidth": 220,
+          "backgroundColor": "#151319",
+          "resizeMode": "contain"
+        }
+      ],
+      "expo-secure-store"
+    ],
+    "web": {
+      "output": "static"
+    }
+  }
+}

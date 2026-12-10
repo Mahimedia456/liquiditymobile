@@ -1,0 +1,16 @@
+import {View,Text,Image,Pressable,useWindowDimensions} from 'react-native';import {Ionicons} from '@expo/vector-icons';import {LinearGradient} from 'expo-linear-gradient';import {useTheme,gold} from './theme';import {IconName,logo,Label,GoldButton,Panel} from './ui';
+const duo=require('../../assets/branding/market-illustration.jpg');
+const bull=duo;
+export function Hero({eyebrow,title,body,action,onPress}:{eyebrow:string;title:string;body:string;action?:string;onPress?:()=>void}){
+ const {width,fontScale}=useWindowDimensions();const vip=eyebrow.includes('VIP');const compact=width<350||fontScale>1.3;const picture=eyebrow.includes('AUTOMATION')?bull:duo;
+ return <LinearGradient colors={['#17161B','#252025','#31271E']} start={{x:0,y:0}} end={{x:1,y:1}} style={{borderRadius:16,padding:16,gap:13,overflow:'hidden',borderWidth:1,borderColor:'#554732'}}>
+  <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+   <View style={{flex:1,minWidth:0,gap:7}}><Text style={{color:'#DFC48A',fontSize:10,fontWeight:'700',letterSpacing:1.1}}>{eyebrow}</Text><Text accessibilityRole="header" style={{color:'#FFF9EF',fontSize:23,fontWeight:'700',lineHeight:29,letterSpacing:-.4}}>{title}</Text>{Boolean(body)&&<Text style={{color:'#D4C9B8',fontSize:13,lineHeight:19}}>{body}</Text>}</View>
+   {!compact&&(vip?<View style={{width:94,height:100,justifyContent:'center',alignItems:'center',borderWidth:1,borderColor:'#8D7446',borderRadius:18,backgroundColor:'#30271E'}}><Ionicons name="diamond-outline" size={52} color="#E2C88D"/></View>:<Image accessibilityIgnoresInvertColors source={picture} style={{width:Math.min(124,width*.29),height:128,borderRadius:12}} resizeMode="cover"/>)}
+  </View>
+  {action&&onPress?<GoldButton title={action} onPress={onPress}/>:null}
+ </LinearGradient>
+}
+export function GridTile({title,icon,onPress}:{title:string;icon:IconName;onPress:()=>void}){const {colors:c}=useTheme();return <Pressable accessibilityRole="button" onPress={onPress} style={({pressed})=>({width:'31.5%',minHeight:96,backgroundColor:c.card,borderColor:c.border,borderWidth:1,borderRadius:14,alignItems:'center',justifyContent:'center',padding:9,gap:8,opacity:pressed ? .7 : 1})}><View style={{backgroundColor:c.selected,borderRadius:11,padding:8}}><Ionicons name={icon} color={c.accent} size={22}/></View><Text style={{fontSize:12,lineHeight:16,fontWeight:'600',color:c.text,textAlign:'center'}}>{title}</Text></Pressable>}
+export function Segments({items,value,onChange}:{items:string[];value:string;onChange:(s:string)=>void}){const {colors:c}=useTheme();return <View style={{flexDirection:'row',padding:4,gap:4,backgroundColor:c.selected,borderRadius:14}}>{items.map(x=><Pressable accessibilityRole="tab" accessibilityState={{selected:x===value}} key={x} onPress={()=>onChange(x)} style={{flex:1,paddingVertical:11,paddingHorizontal:3,borderRadius:11,backgroundColor:x===value?c.card:'transparent'}}><Text style={{textAlign:'center',color:x===value?c.accent:c.muted,fontWeight:'700',fontSize:12}}>{x}</Text></Pressable>)}</View>}
+export function Progress({value}:{value:number}){const {colors:c}=useTheme();return <View style={{height:7,borderRadius:5,backgroundColor:c.selected,overflow:'hidden'}}><LinearGradient colors={gold} style={{height:7,width:`${Math.min(100,Math.max(0,value))}%`}}/></View>}

@@ -1,0 +1,11 @@
+import {useState} from 'react';
+import {useLocalSearchParams,useRouter} from 'expo-router';
+import {Screen,Panel,Section,Label,GoldButton,Tile} from '../../src/lbm/ui';
+import {api,money,Plan,useAccount} from '../../src/lbm/account';
+import {Access,useData} from '../../src/lbm/connected';
+import {Field} from '../../src/lbm/fields';
+export default function Membership(){
+ const {id}=useLocalSearchParams<{id:string}>(),r=useRouter(),a=useAccount(),d=useData<Plan[]>('/plans'),[note,N]=useState(''),[busy,B]=useState(false),[msg,M]=useState(''),[sent,S]=useState(false);
+ const p=d.data?.find(x=>String(x.id)===id&&x.currency==='USD'&&x.price_minor===9900&&x.duration_days===30);
+ return <Screen title="Membership details" refreshing={d.busy} onRefresh={()=>void d.load()}>{d.busy?<Label muted>Loading…</Label>:d.error?<Panel><Label>{d.error}</Label><GoldButton title="Retry" onPress={()=>void d.load()}/></Panel>:!p?<Panel><Label>This membership plan is not available.</Label><GoldButton title="Browse plans" onPress={()=>r.replace('/vip')}/></Panel>:<><Panel><Section>{p.name}</Section><Label>{money(p.price_minor,p.currency)}</Label><Label>{`${p.duration_days} days access`}</Label>{p.description?<Label>{p.description}</Label>:null}</Panel><Access><Panel><Section>Membership request</Section><Label>Send your request to our support team. Membership activation and payment are confirmed separately.</Label>{!sent?<><Field label="Additional message (optional)" value={note} onChange={N} multiline/><GoldButton title={busy?'Submitting…':'Send membership request'} disabled={busy} onPress={()=>{B(true);M('');void api<{reference:string}>('/mobile/support',a.token,'POST',{title:'Membership request',body:`Plan ${p.name} (reference ${p.id}) | ${money(p.price_minor,p.currency)} | ${p.duration_days} days`+(note.trim()?'\n'+note.trim().slice(0,3000):'')}).then(v=>{M('Request submitted: '+v.reference);S(true);}).catch(e=>M(e instanceof Error?e.message:'Please try again.')).finally(()=>B(false));}}/></>:<Tile title="View support tickets" icon="headset-outline" onPress={()=>r.replace('/support')}/>}{msg?<Label>{msg}</Label>:null}</Panel></Access></>}<Tile title="Back to membership plans" icon="arrow-back-outline" onPress={()=>r.replace('/vip')}/></Screen>;
+}
