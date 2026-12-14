@@ -1,0 +1,54 @@
+<?php
+namespace App\Services;
+use App\Models\User;
+use Carbon\CarbonImmutable as C;
+use Illuminate\Support\Facades\DB;
+final class LbmGroupLifecycle {
+ private const M='lbm_community_members',G='lbm_community_groups',R='lbm_community_removals',E='lbm_community_lifecycle_events',S='lbm_subscriptions';
+ public static function period(User $u){return DB::table(self::S)->where('customer_id',$u->id)->where('currency','USD')->where('status','active')->where('starts_on','<=',today()->toDateString())->where('ends_on','>',today()->toDateString())->orderByDesc('ends_on')->orderByDesc('id')->first();}
+ private static function event(User $u,string $key,string $kind,string $detail,?object $m=null,?int $sub=null,?int $removal=null,?int $actor=null,bool $notify=true):bool {
+  if(DB::table(self::E)->where('event_key',$key)->exists())return false;
+  DB::table(self::E)->insert(['event_key'=>$key,'customer_id'=>$u->id,'member_id'=>$m->id??null,'subscription_id'=>$sub,'removal_id'=>$removal,'actor_id'=>$actor,'kind'=>$kind,'member_revision'=>$m->revision??null,'detail'=>$detail,'created_at'=>now(),'updated_at'=>now()]);
+  if($notify){$notification=DB::table('lbm_notifications')->insertGetId(['customer_id'=>$u->id,'title'=>'Membership and group access','body'=>$detail,'status'=>'active','created_at'=>now(),'updated_at'=>now()]);LbmPushOutbox::queue($notification,$u->id);$template=(object)['subject'=>'Liquidity by Murshid: group access update','body'=>'<p>{{message}}</p>'];LbmEmail::enqueue($u,$template,['message'=>$detail],$kind,$key);}
+  return true;
+ }
+ // Lock order matches group member management: group -> user -> membership.
+ private static function locked(int $member,callable $fn){return DB::transaction(function()use($member,$fn){$seed=DB::table(self::M)->where('id',$member)->first();if(!$seed)return null;$g=DB::table(self::G)->where('id',$seed->group_id)->lockForUpdate()->first();$u=User::whereKey($seed->customer_id)->lockForUpdate()->first();$m=DB::table(self::M)->where('id',$member)->lockForUpdate()->first();if(!$g||!$u||!$m)return null;return $fn($g,$u,$m);},3);}
+ private static function pending(int $member){return DB::table(self::R)->where('member_id',$member)->where('status','pending')->lockForUpdate()->first();}
+ private static function close(object $r,string $state):void {DB::table(self::R)->where('id',$r->id)->update(['status'=>$state,'closed_at'=>now(),'updated_at'=>now()]);}
+ private static function cancelQueued(object $r):void {DB::table('lbm_email_outbox')->whereIn('dedupe_key',['inactive:'.$r->id.':30','inactive:'.$r->id.':7','inactive:'.$r->id.':1'])->where('status','queued')->update(['status'=>'cancelled','failure'=>'Removal notice cancelled','updated_at'=>now()]);}
+ public static function schedule(User $actor,string $kind,int $group,int $customer,int $revision,string $reason):array {
+  $id=DB::table(self::M)->where('group_id',$group)->where('customer_id',$customer)->value('id');abort_unless($id,404);
+  return self::locked($id,function($g,$u,$m)use($actor,$kind,$group,$revision,$reason){abort_unless($g->kind===$kind&&(int)$g->id===$group,404);abort_unless($g->status==='active'&&$m->status==='active'&&$u->status==='active'&&$u->role==='customer'&&$u->email_verified_at,409,'An active verified member is required.');abort_unless((int)$m->revision===$revision&&!self::pending($m->id),409,'Member changed or notice already pending.');$due=now()->addDays(30);$id=DB::table(self::R)->insertGetId(['member_id'=>$m->id,'requested_by'=>$actor->id,'expected_revision'=>$revision,'status'=>'pending','reason'=>$reason,'due_at'=>$due,'created_at'=>now(),'updated_at'=>now()]);self::event($u,'inactive:'.$id.':30','inactive_notice_30','A 30-day removal notice has been issued for '.$g->name.'. Earliest removal: '.$due->toDateString().' (server time). Contact support to resolve access.',$m,null,$id,$actor->id);return ['id'=>$id,'status'=>'pending','due_at'=>$due->toIso8601String()];});
+ }
+ public static function cancel(User $actor,string $kind,int $group,int $customer,int $revision):array {
+  $id=DB::table(self::M)->where('group_id',$group)->where('customer_id',$customer)->value('id');abort_unless($id,404);
+  return self::locked($id,function($g,$u,$m)use($actor,$kind,$group,$revision){abort_unless($g->kind===$kind&&(int)$g->id===$group,404);abort_unless((int)$m->revision===$revision,409,'Member changed. Refresh.');$r=self::pending($m->id);abort_unless($r,409,'No pending notice.');self::close($r,'cancelled');self::cancelQueued($r);self::event($u,'inactive:'.$r->id.':cancel','inactive_cancelled','Scheduled removal from '.$g->name.' has been cancelled. Other eligibility requirements still apply.',$m,null,$r->id,$actor->id);return ['id'=>$r->id,'status'=>'cancelled'];});
+ }
+ public static function blockRestore(User $actor,string $kind,int $group,int $customer,int $revision):array {
+  $id=DB::table(self::M)->where('group_id',$group)->where('customer_id',$customer)->value('id');abort_unless($id,404);
+  return self::locked($id,function($g,$u,$m)use($actor,$kind,$group,$revision){abort_unless($g->kind===$kind&&(int)$g->id===$group,404);abort_unless($m->status==='removed'&&(int)$m->revision===$revision&&self::expiryEvent($m),409,'No automatic restoration available.');DB::table(self::M)->where('id',$m->id)->update(['revision'=>$revision+1,'changed_by'=>$actor->id,'updated_at'=>now()]);$m->revision=$revision+1;self::event($u,'manual-block:'.$m->id.':'.$m->revision,'restore_blocked','Automatic restoration disabled by administrator.',$m,null,null,$actor->id,false);return ['status'=>'removed','revision'=>$m->revision];});
+ }
+ private static function expiryEvent(object $m){return DB::table(self::E)->where('member_id',$m->id)->where('kind','vip_expired_remove')->where('member_revision',$m->revision)->first();}
+ private static function memberState(object $m,string $state):void {DB::table(self::M)->where('id',$m->id)->update(['status'=>$state,'revision'=>$m->revision+1,'updated_at'=>now()]);$m->status=$state;$m->revision++;}
+ private static function accepted(string $key,User $u):?C {$row=DB::table('lbm_email_outbox')->where('dedupe_key',$key)->where('recipient',$u->email)->where('status','sent')->whereNotNull('sent_at')->first();return $row?C::parse($row->sent_at):null;}
+ private static function inactivity(object $g,User $u,object $m,object $r):void {
+  if($g->status!=='active'||$m->status!=='active'||(int)$m->revision!==(int)$r->expected_revision){self::close($r,'stale');self::cancelQueued($r);self::event($u,'inactive:'.$r->id.':stale','inactive_stale','Scheduled removal cancelled because group or member state changed.',$m,null,$r->id,null,false);return;}
+  if($u->status!=='active'||$u->role!=='customer'||!$u->email_verified_at)return;
+  $first=self::accepted('inactive:'.$r->id.':30',$u);if(!$first)return; // SMTP acceptance required; no silent removal if sending fails.
+  $due=C::parse($r->due_at);$minimum=$first->addDays(30);if($minimum->greaterThan($due))$due=$minimum;
+  if(now()->greaterThanOrEqualTo($due->subDays(7)))self::event($u,'inactive:'.$r->id.':7','inactive_notice_7','Your access to '.$g->name.' is scheduled for removal after the seven-day reminder period. Contact support.',$m,null,$r->id);
+  $seven=self::accepted('inactive:'.$r->id.':7',$u);if($seven&&$seven->addDays(7)->greaterThan($due))$due=$seven->addDays(7);
+  if($due->notEqualTo(C::parse($r->due_at)))DB::table(self::R)->where('id',$r->id)->update(['due_at'=>$due,'updated_at'=>now()]);
+  if(!$seven)return;
+  if(now()->greaterThanOrEqualTo($due->subDay()))self::event($u,'inactive:'.$r->id.':1','inactive_notice_1','Final reminder: removal from '.$g->name.' is due on or after '.$due->toDateString().'.',$m,null,$r->id);
+  if(now()->lessThan($due))return;
+  self::memberState($m,'removed');self::close($r,'completed');self::event($u,'inactive:'.$r->id.':removed','inactive_removed','Your access to '.$g->name.' has been removed following the notice period. Your account remains available.',$m,null,$r->id);
+ }
+ public static function processMember(int $id):void {self::locked($id,function($g,$u,$m){$r=self::pending($m->id);if($r){self::inactivity($g,$u,$m,$r);return;}if($g->status!=='active'||$g->kind!=='vip'||$u->role!=='customer'||$u->status!=='active'||!$u->email_verified_at)return;$period=self::period($u);
+  if($m->status==='active'&&!$period){$expired=DB::table(self::S)->where('customer_id',$u->id)->where('currency','USD')->where('status','active')->where('ends_on','<=',today()->toDateString())->orderByDesc('ends_on')->orderByDesc('id')->first();$suspended=DB::table(self::S)->where('customer_id',$u->id)->where('status','suspended')->where('starts_on','<=',today()->toDateString())->where('ends_on','>',today()->toDateString())->exists();if(!$expired||$suspended)return;self::memberState($m,'removed');self::event($u,'vip-expiry:'.$m->id.':'.$m->revision,'vip_expired_remove','VIP membership expired. Access to '.$g->name.' has ended. Renew to restore eligible access.',$m,$expired->id);}
+  elseif($m->status==='removed'&&$period&&($expired=self::expiryEvent($m))){if((int)$period->id===(int)$expired->subscription_id)return;self::memberState($m,'active');self::event($u,'vip-restore:'.$m->id.':'.$m->revision,'vip_renewal_restore','Your renewed VIP membership restored access to '.$g->name.'.',$m,$period->id);}
+ });}
+ public static function processSubscription(int $id):void {DB::transaction(function()use($id){$s=DB::table(self::S)->where('id',$id)->first();if(!$s)return;$u=User::whereKey($s->customer_id)->lockForUpdate()->first();if(!$u||$u->role!=='customer'||$u->status!=='active'||!$u->email_verified_at)return;$current=self::period($u);if(!$current||(int)$current->id!==$id)return;$days=(int)today()->diffInDays(C::parse($current->ends_on));if($days<1||$days>30)return;$next=DB::table(self::S)->where('customer_id',$u->id)->where('currency','USD')->where('status','active')->where('starts_on','<=',$current->ends_on)->where('ends_on','>',$current->ends_on)->exists();if($next)return;$stage=$days<=1?1:($days<=7?7:30);$detail='Your VIP membership expires on '.$current->ends_on.'. Renew the monthly membership (USD 99) to retain group access.';self::event($u,'vip-notice:'.$id.':'.$stage,'vip_notice_'.$stage,$detail,null,$id);},3);}
+ public static function run():void {DB::table(self::S)->where('status','active')->where('currency','USD')->where('starts_on','<=',today()->toDateString())->where('ends_on','>',today()->toDateString())->where('ends_on','<=',today()->addDays(30)->toDateString())->select('id')->chunkById(100,fn($rows)=>$rows->each(fn($s)=>self::processSubscription($s->id)));DB::table(self::M)->where(function($q){$q->whereIn('status',['active','removed'])->orWhereIn('id',DB::table(self::R)->where('status','pending')->select('member_id'));})->select('id')->chunkById(100,fn($rows)=>$rows->each(fn($m)=>self::processMember($m->id)));}
+}

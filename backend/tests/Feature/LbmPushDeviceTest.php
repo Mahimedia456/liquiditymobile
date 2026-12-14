@@ -1,0 +1,16 @@
+<?php
+namespace Tests\Feature;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\{DB,Crypt};
+use App\Services\LbmPushDevices;
+use Tests\TestCase;
+class LbmPushDeviceTest extends TestCase {
+ use RefreshDatabase {refreshDatabase as private originalRefreshDatabase;}
+ public function refreshDatabase():void{if(!app()->environment('testing')||config('database.default')!=='sqlite'||config('database.connections.sqlite.database')!==':memory:')throw new \RuntimeException('Isolated SQLite required');$this->originalRefreshDatabase();}
+ private function actor(string $role='customer',bool $verified=true):array{$u=User::factory()->create(['email_verified_at'=>$verified?now():null]);$u->role=$role;$u->status='active';$u->save();return [$u,$u->createToken('fixture',[$role==='customer'?'mobile:access':'admin:access'],now()->addHour())->plainTextToken];}
+ private function token(string $t):self{$this->app['auth']->forgetGuards();return $this->withToken($t);}
+ public function test_register_refresh_remove_and_logout():void{[$u,$t]=$this->actor();$url='/api/v1/push/device';$raw=str_repeat('a',32).':fixture';$id=$this->token($t)->putJson($url,['token'=>$raw])->assertOk()->assertJsonPath('enabled',true)->json('device_id');$d=DB::table('lbm_push_devices')->first();$this->assertNotSame($raw,$d->token_ciphertext);$this->assertSame($raw,Crypt::decryptString($d->token_ciphertext));$this->assertNotNull(LbmPushDevices::eligible($id));$this->token($t)->putJson($url,['token'=>str_repeat('b',32)])->assertJsonPath('device_id',$id);$this->assertDatabaseCount('lbm_push_devices',1);$this->token($t)->deleteJson($url)->assertNoContent();$this->assertDatabaseCount('lbm_push_devices',0);$this->token($t)->patchJson($url,['token'=>$raw])->assertJsonPath('enabled',false);$this->assertDatabaseCount('lbm_push_devices',0);$this->token($t)->putJson($url,['token'=>$raw])->assertOk();$this->token($t)->postJson('/api/v1/session/logout')->assertNoContent();$this->assertDatabaseCount('lbm_push_devices',0);}
+ public function test_isolation_and_reassignment():void{[$u,$t]=$this->actor();[$o,$ot]=$this->actor();$url='/api/v1/push/device';$raw=str_repeat('a',32);$this->token($t)->putJson($url,['token'=>$raw])->assertOk();$this->token($ot)->getJson($url)->assertJsonPath('enabled',false);$this->token($ot)->deleteJson($url)->assertNoContent();$this->assertDatabaseCount('lbm_push_devices',1);$this->token($ot)->putJson($url,['token'=>$raw])->assertOk();$this->assertDatabaseCount('lbm_push_devices',1);$this->assertDatabaseHas('lbm_push_devices',['customer_id'=>$o->id]);$this->token($t)->getJson($url)->assertJsonPath('enabled',false);$id=DB::table('lbm_push_devices')->value('id');$o->status='suspended';$o->save();$this->assertNull(LbmPushDevices::eligible($id));}
+ public function test_reject_guests_staff_and_unverified():void{$url='/api/v1/push/device';$this->getJson($url)->assertUnauthorized();[$u,$t]=$this->actor('staff');$this->token($t)->putJson($url,['token'=>str_repeat('a',32)])->assertForbidden();[$o,$ot]=$this->actor('customer',false);$this->token($ot)->putJson($url,['token'=>str_repeat('a',32)])->assertForbidden();$this->assertDatabaseCount('lbm_push_devices',0);}
+}

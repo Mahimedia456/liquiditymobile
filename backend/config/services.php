@@ -14,6 +14,8 @@ return [
     |
     */
 
+    'lbm_push' => ['enabled'=>env('LBM_PUSH_ENABLED',false),'events'=>env('LBM_ALERT_EVENTS_ENABLED',false),'credential'=>env('LBM_FCM_CREDENTIAL_PATH')],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],

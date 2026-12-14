@@ -28,9 +28,9 @@ export default function Auth(){
  const [mode,M]=useState<Mode>('login'),[name,N]=useState(''),[email,E]=useState(''),[phone,P]=useState(''),[pass,W]=useState(''),[confirm,C]=useState(''),[code,K]=useState('');
  const [busy,B]=useState(false),[msg,Q]=useState(''),[failed,F]=useState(false),[errors,X]=useState<Record<string,string>>({}),[resetEmail,RE]=useState(''),[accepted,A]=useState(false);
  const [deadlines,D]=useState<Record<string,number>>({}),[now,T]=useState(Date.now());const lock=useRef(false);
- const verify=Boolean(a.user&&!a.user.email_verified_at);const key=verify?'verify:'+a.user?.email:'reset:'+normalizeEmail(email);const seconds=remaining(deadlines[key]||0,now);
+ const verify=Boolean(a.user?.role==='customer'&&!a.user.email_verified_at);const key=verify?'verify:'+a.user?.email:'reset:'+normalizeEmail(email);const seconds=remaining(deadlines[key]||0,now);
  useEffect(()=>{const timer=setInterval(()=>T(Date.now()),1000);return()=>clearInterval(timer)},[]);
- useEffect(()=>{if(a.user?.email_verified_at)r.replace('/')},[a.user?.email_verified_at,r]);
+ useEffect(()=>{if(a.user?.role==='staff'||a.user?.role==='super_admin')r.replace('/admin-home' as never);else if(a.user?.email_verified_at)r.replace('/')},[a.user?.role,a.user?.email_verified_at,r]);
  function change(next:Mode){if(lock.current)return;M(next);W('');C('');K('');RE('');X({});Q('');F(false);A(false);}
  function edit(field:string,set:(v:string)=>void){return (v:string)=>{set(v);X(old=>({...old,[field]:''}));Q('');}}
  async function run(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;B(true);Q('');F(false);try{await fn()}catch(e){F(true);Q(e instanceof Error?e.message:'Something went wrong. Try again.')}finally{lock.current=false;B(false)}}
