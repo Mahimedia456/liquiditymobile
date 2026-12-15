@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {AppState,Platform,View} from 'react-native';
 import Constants from 'expo-constants';
+import {isRunningInExpoGo} from 'expo';
 import type {NotificationResponse} from 'expo-notifications';
 import {useRouter} from 'expo-router';
 import {api,useAccount} from './account';
@@ -13,7 +14,7 @@ const endpoint='/push/device';
 // Never register an Expo Go token against the live production account.
 function loadPushRuntime(){
  if(Platform.OS!=='android')return null;
- if(__DEV__ && Constants.executionEnvironment==='storeClient')return null;
+ if(isRunningInExpoGo() || (Constants as {appOwnership?:string|null}).appOwnership==='expo' || (__DEV__ && Constants.executionEnvironment==='storeClient'))return null;
  try{
   const notifications:typeof import('expo-notifications')=require('expo-notifications');
   const fcm:typeof import('../../lib/lbmFcmNative')=require('../../lib/lbmFcmNative');
@@ -25,11 +26,13 @@ function loadPushRuntime(){
  }
 }
 const pushRuntime=loadPushRuntime();
+let notificationPermissionChecked=false;
 export function PushLifecycle(){
  const a=useAccount(),r=useRouter();const eligible=verifiedCustomer(a.user,a.token),token=a.token;const routed=useRef('');
+ useEffect(()=>{if(!pushRuntime||!eligible||!token||notificationPermissionChecked)return;const Notifications=pushRuntime.notifications;let alive=true;void (async()=>{try{await Notifications.setNotificationChannelAsync('lbm-alerts',{name:'Liquidity by Murshid alerts',importance:Notifications.AndroidImportance.HIGH,sound:'default',lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE});const permission=await Notifications.getPermissionsAsync();if(!alive||notificationPermissionChecked)return;notificationPermissionChecked=true;if(!permission.granted&&permission.canAskAgain)await Notifications.requestPermissionsAsync();}catch{/* inbox and manual opt-in remain available */}})();return()=>{alive=false};},[eligible,token]);
  useEffect(()=>{if(!pushRuntime||!eligible||!token)return;const {notifications:Notifications,fcm}=pushRuntime;let alive=true;
   const sync=async()=>{try{const state=await api<State>(endpoint,token);if(!alive||!state.enabled)return;const permission=await Notifications.getPermissionsAsync();if(!alive)return;if(!permission.granted){await api(endpoint,token,'DELETE');return;}const native=await Notifications.getDevicePushTokenAsync();if(alive&&native.type==='android'&&typeof native.data==='string')await api(endpoint,token,'PATCH',{token:native.data});}catch{/* explicit status and retry are available in Alerts */}};
-  const unsubscribe=fcm.watchLbmAndroidFcmToken(()=>void sync());const app=AppState.addEventListener('change',s=>{if(s==='active')void sync()});void sync();return()=>{alive=false;unsubscribe();app.remove()};
+  let unsubscribe:()=>void;try{unsubscribe=fcm.watchLbmAndroidFcmToken(()=>void sync());}catch(error){if(!__DEV__)throw error;console.warn('LBM native push listener unavailable in this development client. In-app inbox remains available.');return;}const app=AppState.addEventListener('change',s=>{if(s==='active')void sync()});void sync();return()=>{alive=false;unsubscribe();app.remove()};
  },[eligible,token]);
  useEffect(()=>{if(!pushRuntime)return;const Notifications=pushRuntime.notifications;Notifications.setNotificationHandler({handleNotification:async()=>({shouldShowBanner:true,shouldShowList:true,shouldPlaySound:true,shouldSetBadge:false})});},[]);
  useEffect(()=>{if(!pushRuntime||!eligible||!token)return;const {notifications:Notifications,fcm}=pushRuntime;let alive=true;const open=(response:NotificationResponse|null)=>{if(!alive||!response)return;const data=response.notification.request.content.data;if(typeof data?.notification_id!=='string')return;const id=response.notification.request.identifier;if(routed.current===id)return;routed.current=id;r.push('/notifications');void Notifications.clearLastNotificationResponseAsync().catch(()=>{});};const sub=Notifications.addNotificationResponseReceivedListener(open);void Notifications.getLastNotificationResponseAsync().then(open).catch(()=>{});return()=>{alive=false;sub.remove()};},[eligible,token,r]);

@@ -38,6 +38,14 @@
         {
           "defaultChannel": "lbm-alerts"
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Liquidity by Murshid to select photos for attachments.",
+          "cameraPermission": "Allow Liquidity by Murshid to take photos for attachments.",
+          "microphonePermission": false
+        }
       ]
     ],
     "web": {
